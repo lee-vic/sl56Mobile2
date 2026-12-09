@@ -3,6 +3,7 @@ import { ComponentFixture, fakeAsync, TestBed, tick } from '@angular/core/testin
 import { HttpClientTestingModule } from '@angular/common/http/testing';
 import { RouterTestingModule } from '@angular/router/testing';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { By } from '@angular/platform-browser';
 import { IonicModule, AlertController, LoadingController, ToastController, NavController } from '@ionic/angular';
 import { ActivatedRoute } from '@angular/router';
 import { of, throwError } from 'rxjs';
@@ -242,15 +243,12 @@ describe('ImportManifestFormPage', () => {
   });
 
   // ── 8. Special VAT toggle visibility ──
-  it('should show SpecialVat when RequiresSeparateCustomsDeclaration is true', () => {
+  it('keeps the manual customs selection and shows SpecialVat without an attachment', () => {
     fixture.detectChanges();
     expect(component.showSpecialVat).toBe(false);
 
-    // Need customs doc in attachments to prevent auto-cancel guard
-    component.attachments = [
-      { fileName: 'customs.pdf', attachmentTypeId: 58, attachmentTypeName: '报关资料', isPending: true },
-    ];
     component.form.get('RequiresSeparateCustomsDeclaration')?.setValue(true);
+    expect(component.form.get('RequiresSeparateCustomsDeclaration')?.value).toBe(true);
     expect(component.showSpecialVat).toBe(true);
   });
 
@@ -414,20 +412,16 @@ describe('ImportManifestFormPage', () => {
     }));
   });
 
-  it('fillForm should map all detail fields correctly', () => {
+  it('fillForm preserves the saved customs flags even when no documents are returned', () => {
     fixture.detectChanges();
-    // Pre-populate attachments with a customs doc so the auto-cancel guard won't reset
-    component.attachments = [
-      { fileName: 'customs.pdf', attachmentTypeId: 58, attachmentTypeName: '报关资料', isPending: false },
-    ];
     component.fillForm(mockDetail);
 
     expect(component.form.get('ObjectNo')?.value).toBe('TEST001');
     expect(component.form.get('CountryId')?.value).toBe(1);
     expect(component.form.get('Piece')?.value).toBe(5);
-    expect(component.form.get('RequiresSeparateCustomsDeclaration')?.value).toBe(false);
-    expect(component.form.get('RequiresSpecialVatInvoice')?.value).toBe(false);
-    expect(component.showSpecialVat).toBe(false);
+    expect(component.form.get('RequiresSeparateCustomsDeclaration')?.value).toBe(true);
+    expect(component.form.get('RequiresSpecialVatInvoice')?.value).toBe(true);
+    expect(component.showSpecialVat).toBe(true);
   });
 
   // ── 21. Edit mode with readonly ──
@@ -781,7 +775,7 @@ describe('ImportManifestFormPage', () => {
   });
 
   // ── 48. save includes PendingDocumentsJson ──
-  it('save should include PendingDocumentsJson when pending uploads exist', async () => {
+  it('automatically selects customs after upload and submits both the flag and attachment', async () => {
     fixture.detectChanges();
     component.form.patchValue({
       ObjectNo: 'PEND001',
@@ -791,22 +785,31 @@ describe('ImportManifestFormPage', () => {
       Weight: 1,
       ContentType: 0,
     });
-    (component as any).isPriceLoading = false;
-    component.pendingUploads = [{ filePath: '/UploadFiles/tok1/test.pdf', fileName: 'test.pdf', attachmentTypeId: 58, size: 1024 }];
     serviceSpy.create.and.returnValue(of({ Success: true, ErrMsg: '' }));
     loadingCtrlSpy.create.and.returnValue(Promise.resolve(mockLoading as any));
+    const file = new File(['customs document fixture'], 'customs.pdf');
+    const files = new DataTransfer();
+    files.items.add(file);
+    const input = fixture.debugElement.query(By.css('input[type="file"]'));
+    component.selectedAttachmentTypeId = 58;
+    input.triggerEventHandler('change', { target: { files: files.files, value: file.name } });
+    await Promise.resolve();
+    expect(serviceSpy.uploadPendingDocument).toHaveBeenCalledWith(file, 58);
+    expect(component.form.get('RequiresSeparateCustomsDeclaration')?.value).toBe(true);
 
+    (component as any).isPriceLoading = false;
     await component.save();
 
     expect(serviceSpy.create).toHaveBeenCalledWith(
       jasmine.objectContaining({
-        PendingDocumentsJson: JSON.stringify([{ filePath: '/UploadFiles/tok1/test.pdf', fileName: 'test.pdf', attachmentTypeId: 58, size: 1024 }]),
+        RequiresSeparateCustomsDeclaration: true,
+        PendingDocumentsJson: JSON.stringify([{ filePath: '/test.pdf', fileName: file.name, attachmentTypeId: 58, size: file.size }]),
       })
     );
   });
 
   // ── 49. save null PendingDocumentsJson when no pending ──
-  it('save should send null PendingDocumentsJson when no pending uploads', async () => {
+  it('submits manually selected customs with no attachments', async () => {
     fixture.detectChanges();
     component.form.patchValue({
       ObjectNo: 'NOPEN001',
@@ -815,6 +818,7 @@ describe('ImportManifestFormPage', () => {
       Piece: 1,
       Weight: 1,
       ContentType: 0,
+      RequiresSeparateCustomsDeclaration: true,
     });
     (component as any).isPriceLoading = false;
     component.pendingUploads = [];
@@ -824,7 +828,7 @@ describe('ImportManifestFormPage', () => {
     await component.save();
 
     expect(serviceSpy.create).toHaveBeenCalledWith(
-      jasmine.objectContaining({ PendingDocumentsJson: null })
+      jasmine.objectContaining({ RequiresSeparateCustomsDeclaration: true, PendingDocumentsJson: null })
     );
   });
 

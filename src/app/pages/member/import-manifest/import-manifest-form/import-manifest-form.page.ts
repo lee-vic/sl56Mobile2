@@ -135,6 +135,7 @@ export class ImportManifestFormPage implements OnInit {
                 CustomerPriceCode: prefill.price, RequiresDutiesAndTaxesPrepayment: prefill.prepaid === '1',
                 RequiresSeparateCustomsDeclaration: this.showSpecialVat, RequiresSpecialVatInvoice: this.showSpecialVat && prefill.vat === '1',
                 BatteryModel: prefill.battery || '' }, { emitEvent: false });
+              this.applyCustomsState(this.showSpecialVat, this.showSpecialVat && prefill.vat === '1', false);
             }
           }
           this.scheduleAvailablePriceReload(0);
@@ -546,7 +547,7 @@ export class ImportManifestFormPage implements OnInit {
     return att ? att.isPrint : false;
   }
 
-  /** Auto-sync customs declaration flag with attachment type 58 (bidirectional) */
+  /** Apply the customs declaration implied by attachments while keeping the customer's selection. */
   private syncCustomsDeclarationFlag() {
     if (this.applyCustomsState(
       !!this.form.get('RequiresSeparateCustomsDeclaration')?.value,
