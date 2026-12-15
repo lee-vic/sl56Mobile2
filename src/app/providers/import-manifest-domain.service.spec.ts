@@ -70,10 +70,14 @@ describe('ImportManifestDomainService', () => {
     expect(state.requiresSeparateCustomsDeclaration).toBe(true);
     expect(state.requiresSpecialVatInvoice).toBe(true);
     expect(state.showSpecialVat).toBe(true);
+  });
 
+  it('keeps manual customs declaration without a customs attachment', () => {
     const emptyState = service.resolveCustomsState([], true, true);
-    expect(emptyState.requiresSeparateCustomsDeclaration).toBe(false);
-    expect(emptyState.requiresSpecialVatInvoice).toBe(false);
+    expect(emptyState.requiresSeparateCustomsDeclaration).toBe(true);
+    expect(emptyState.requiresSpecialVatInvoice).toBe(true);
+    expect(emptyState.showSpecialVat).toBe(true);
+    expect(emptyState.message).toBeUndefined();
   });
 
   it('validates import row and detects duplicate object no', () => {

@@ -1,4 +1,4 @@
-import { CUSTOM_ELEMENTS_SCHEMA } from '@angular/core';
+﻿import { CUSTOM_ELEMENTS_SCHEMA } from '@angular/core';
 import { async, ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpClientTestingModule } from '@angular/common/http/testing';
 import { RouterTestingModule } from '@angular/router/testing';
@@ -40,7 +40,7 @@ describe('CalculationPage', () => {
 
     component.segmentChanged({ detail: { value: '2' } } as any);
 
-    expect(component.myForm.get('ModeOfTransportIdList')?.value).toBe(0);
+    expect(component.myForm.get('ModeOfTransportIdList')?.value).toEqual([]);
   });
 
   it('should keep selected transport when switching to full mode', () => {
@@ -48,11 +48,11 @@ describe('CalculationPage', () => {
       { Id: 0, Name: '不限' },
       { Id: 2, Name: 'FEDEX' },
     ];
-    component.myForm.get('ModeOfTransportIdList')?.setValue(2);
+    component.myForm.get('ModeOfTransportIdList')?.setValue([2]);
 
     component.segmentChanged({ detail: { value: '2' } } as any);
 
-    expect(component.myForm.get('ModeOfTransportIdList')?.value).toBe(2);
+    expect(component.myForm.get('ModeOfTransportIdList')?.value).toEqual([2]);
   });
 
   it('should update selected template rules when toggling piece rule', () => {
@@ -150,7 +150,7 @@ describe('CalculationPage', () => {
 
     component.onCountryClear();
 
-    expect(component.countryInput).toBe('');
+    expect(component.countryControl.value).toBe('');
     expect(component.countrySearch).toEqual(component.countryList);
     expect(component.selectedCountry).toBeNull();
     expect(component.showCountryList).toBe(false);
@@ -189,6 +189,18 @@ describe('CalculationPage', () => {
     component.myForm.get('actualWeight')?.setValue('5');
 
     expect(component.submitHint).toBe('');
+  });
+
+  it('整票和按件查价均保留最低有效实重', () => {
+    const unitWeight = component.sizes.at(0).get('Weight');
+    for (const bySize of [false, true]) {
+      component.myForm.get('isEditSize').setValue(bySize);
+      const control = bySize ? unitWeight : component.actualWeightControl;
+      control.setValue(0.00001);
+      expect(control.invalid).toBe(true);
+      control.setValue(0.0001);
+      expect(control.valid).toBe(true);
+    }
   });
 
   it('should show country list on focus', () => {

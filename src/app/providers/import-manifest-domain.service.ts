@@ -218,20 +218,13 @@ export class ImportManifestDomainService {
     requestedSpecialVat: boolean
   ): CustomsStateResult {
     const hasCustomsDoc = attachments.some((d) => d.attachmentTypeId === this.customsAttachmentTypeId);
-    if (hasCustomsDoc) {
-      return {
-        requiresSeparateCustomsDeclaration: true,
-        requiresSpecialVatInvoice: !!requestedSpecialVat,
-        showSpecialVat: true,
-        message: requestedSeparate ? undefined : '已存在报关资料，系统已自动勾选“是否单独报关”',
-      };
-    }
-
+    // 资料可后补，缺少或移除附件时保留客户选择。
+    const requiresSeparateCustomsDeclaration = requestedSeparate || hasCustomsDoc;
     return {
-      requiresSeparateCustomsDeclaration: false,
-      requiresSpecialVatInvoice: false,
-      showSpecialVat: false,
-      message: requestedSeparate ? '勾选“是否单独报关”前，请先上传报关资料' : undefined,
+      requiresSeparateCustomsDeclaration,
+      requiresSpecialVatInvoice: requiresSeparateCustomsDeclaration && requestedSpecialVat,
+      showSpecialVat: requiresSeparateCustomsDeclaration,
+      message: hasCustomsDoc && !requestedSeparate ? '已存在报关资料，系统已自动勾选“是否单独报关”' : undefined,
     };
   }
 
