@@ -1,14 +1,13 @@
-﻿import { Component, OnDestroy, OnInit } from '@angular/core';
+﻿import { Component, OnDestroy, OnInit, QueryList, ViewChildren } from '@angular/core';
 import { FormControl, FormGroup, Validators, FormBuilder, FormArray } from '@angular/forms';
-import { AlertController } from '@ionic/angular';
+import { AlertController, IonInput } from '@ionic/angular';
 import { CalculationOption, CalculationProduct, CalculationService } from 'src/app/providers/calculation.service';
 import { CountryService } from 'src/app/providers/country.service';
-import { CountryAutoCompleteService } from 'src/app/providers/country-auto-complete.service';
 import { Router } from '@angular/router';
 import { PieceRule } from 'src/app/interfaces/size';
-import { InquiryResult, InquirySize } from 'src/app/interfaces/quote-inquiry';
+import { InquiryDraft, InquirySize } from 'src/app/interfaces/quote-inquiry';
 import { Subject } from 'rxjs';
-import { finalize, takeUntil } from 'rxjs/operators';
+import { finalize, take, takeUntil } from 'rxjs/operators';
 import { CalculationStateService } from 'src/app/providers/calculation-state.service';
 import { UiFeedbackService } from 'src/app/providers/ui-feedback.service';
 
@@ -27,7 +26,6 @@ export class CalculationPage implements OnInit, OnDestroy {
   priceRuleTemplateInfoList: Array<any> = [];
   countrySearch: Array<any> = [];
   selectedCountry: any;
-  countryInput = "";
   showCountryList: boolean = false;
   hasCountryValidationError: boolean = false;
   selectRuleIds: Array<number> = [];
@@ -41,13 +39,32 @@ export class CalculationPage implements OnInit, OnDestroy {
   parsing = false;
   calculating = false;
   inquiryError = '';
-  inquiryNotice = '';
-  private sizeNotice = '';
+  private returningFromResults = false;
+  // 整票和单件沿用服务端请求模型的最低重量，单位为 kg。
+  private readonly weightValidators = [Validators.required, Validators.min(0.0001)];
   private inquiryPieceCount: number | null = null;
-  private pendingInquiry: InquiryResult | null = null;
+  private pendingInquiry: InquiryDraft | null = null;
   private readonly cancelParsing$ = new Subject<void>();
 
+  private autoOpenPending = false;
+
+  ionViewDidEnter() {
+    // 从报价或预报返回时保留本票表单，直接修改即可重新查价。
+    this.autoOpenPending = !this.returningFromResults;
+    this.returningFromResults = false;
+    this.tryOpenInquiry();
+  }
+
+  // Ionic 会缓存页面，国家和产品也可能在入场动画结束后才加载完成。
+  private tryOpenInquiry() {
+    if (this.autoOpenPending && this.countryList.length && this.filterStatus === 'ready' && !this.calculating) {
+      this.openInquiry();
+    }
+  }
+
   openInquiry() {
+    this.autoOpenPending = false;
+    if (this.inquiryOpen) return;
     this.inquiryError = '';
     this.inquiryText.reset();
     this.inquiryOpen = true;
@@ -59,13 +76,14 @@ export class CalculationPage implements OnInit, OnDestroy {
   }
 
   finishInquiryDismissal() {
-    const result = this.pendingInquiry;
+    const draft = this.pendingInquiry;
     this.pendingInquiry = null;
     // 等输入弹层完全关闭再显示计价加载层，避免两个弹层同时管理页面焦点。
-    if (result) this.applyInquiry(result);
+    if (draft) this.applyInquiry(draft);
   }
 
   ionViewWillLeave() {
+    this.autoOpenPending = false;
     this.viewRevision++;
     this.leavePage$.next();
     this.pendingInquiry = null;
@@ -88,20 +106,39 @@ export class CalculationPage implements OnInit, OnDestroy {
       finalize(() => this.parsing = false)).subscribe({
       next: result => {
         if (!result?.Draft || !Array.isArray(result.Draft.Sizes)) {
-          this.inquiryError = '未能读取询价信息，请重试或手动填写。';
+          this.inquiryError = '未能识别查价信息，请重试或手动填写。';
           return;
         }
-        this.pendingInquiry = result;
+        this.pendingInquiry = result.Draft;
         this.inquiryOpen = false;
       },
-      error: err => this.inquiryError = err.error?.Message || '未能识别这票询价，请重试或手动填写。'
+      error: err => this.inquiryError = err.error?.Message || '未能识别查价信息，请重试或手动填写。'
     });
   }
 
-  private applyInquiry({ Draft: draft }: InquiryResult) {
-    const issues = [...(draft.ReviewMessages || [])];
+  private applyInquiry(draft: InquiryDraft) {
+    const countryMatched = this.applyInquiryCountry(draft.CountryName);
+    this.calculationState.clearAll();
+    this.inquiryPieceCount = Number.isInteger(draft.Piece) && draft.Piece > 0 ? draft.Piece : null;
+
+    // 产品选择会刷新可选渠道，必须先选产品再匹配运输方式。
+    const products = this.matchInquiryOptions(draft.ProductTypeNames, this.productOptions);
+    this.myForm.get('ProductTypeIdList').setValue(products.ids);
+    const channels = this.matchInquiryOptions(draft.ModeOfTransportNames, this.modeOfTransportList);
+    const reviewExtras = this.applyInquiryExtras(draft, channels.ids);
+    const reviewCargo = this.applyInquiryCargo(draft);
+
+    // 即使某项有歧义，也要先填完其余条件，再决定是否自动查价。
+    const requiresReview = draft.ReviewMessages?.length || !countryMatched || products.requiresReview
+      || channels.requiresReview || reviewExtras || reviewCargo;
+    if (!requiresReview && this.canSubmit) {
+      void this.doCalculate();
+    }
+  }
+
+  private applyInquiryCountry(countryName: string | null): boolean {
     const text = (value: string) => (value || '').trim().toUpperCase();
-    const country = text(draft.CountryName);
+    const country = text(countryName);
     const matches = this.countryList.filter(item => {
       const name = text(item.Name);
       const space = name.indexOf(' ');
@@ -109,80 +146,83 @@ export class CalculationPage implements OnInit, OnDestroy {
         (space >= 0 && (name.slice(0, space) === country || name.slice(space + 1) === country)));
     });
     this.onCountryClear();
-    if (matches.length === 1) this.setSelectedCountry(matches[0]);
-    else issues.push('请选择目的国家');
+    if (matches.length !== 1) return false;
+    this.setSelectedCountry(matches[0]);
+    return true;
+  }
 
-    this.calculationState.clearAll();
-    this.inquiryPieceCount = Number.isInteger(draft.Piece) && draft.Piece > 0 ? draft.Piece : null;
-    const products = this.matchInquiryOptions(draft.ProductTypeNames, this.productOptions, '产品类型', issues);
-    this.myForm.get('ProductTypeIdList').setValue(products);
-    const channels = this.matchInquiryOptions(draft.ModeOfTransportNames, this.modeOfTransportList, '运输方式', issues);
-
-    const sizes = this.inquirySizes(draft.Sizes, draft.ActualWeight, draft.Piece, issues);
+  private applyInquiryExtras(draft: InquiryDraft, channels: number[]): boolean {
+    const { sizes, requiresReview } = this.inquirySizes(draft.Sizes, draft.ActualWeight, draft.Piece);
     const hasExtras = !!(draft.PostalCode || draft.City || draft.DeclaredValue != null || draft.Sizes.length);
     this.calculateMode = hasExtras ? '2' : '1';
-    this.applyModeRules();
-    let dollars: number | null = null;
-    if (draft.DeclaredValue != null) {
-      if (text(draft.DeclaredCurrency) === 'USD' && draft.DeclaredValue >= 0) dollars = draft.DeclaredValue;
-      else issues.push('请核对申报价值 ' + draft.DeclaredValue + ' ' + (draft.DeclaredCurrency || '（币种未知）') + '，按美元填写');
-    }
+    const validDollars = draft.DeclaredValue != null && (draft.DeclaredCurrency || '').trim().toUpperCase() === 'USD'
+      && draft.DeclaredValue >= 0;
     // 移动表单的 piece 控件决定规格行数，每行 Piece 才是该规格的实际件数。
     this.sizes.clear();
     this.addSizeRow();
-    this.myForm.patchValue({ piece: Math.max(1, sizes.length), isEditSize: !!sizes.length,
-      postalCode: draft.PostalCode || '', city: draft.City || '', declaredValue: dollars,
-      ModeOfTransportIdList: channels });
+    this.myForm.patchValue({
+      piece: Math.max(1, sizes.length),
+      isEditSize: !!sizes.length,
+      postalCode: draft.PostalCode || '',
+      city: draft.City || '',
+      declaredValue: validDollars ? draft.DeclaredValue : null,
+      ModeOfTransportIdList: channels
+    });
     sizes.forEach((row, index) => {
       const group = this.sizes.at(index);
-      group.get('Weight').setValidators([Validators.required, Validators.min(0.0001)]);
-      const dimension = (value: number) => Number.isInteger(value) && value > 0 && value <= 999 ? value : null;
-      group.patchValue({ Piece: Number.isInteger(row.Piece) && row.Piece > 0 && row.Piece <= 2147483647 ? row.Piece : null,
-        Weight: row.Weight > 0 ? row.Weight : null, Length: dimension(row.Length), Width: dimension(row.Width), Height: dimension(row.Height) });
+      group.markAllAsTouched();
+      group.patchValue({
+        Piece: this.inquiryInteger(row.Piece, 2147483647),
+        Weight: row.Weight > 0 ? row.Weight : null,
+        Length: this.inquiryInteger(row.Length, 999),
+        Width: this.inquiryInteger(row.Width, 999),
+        Height: this.inquiryInteger(row.Height, 999)
+      });
     });
+    const firstInvalid = this.sizes.controls.findIndex(group => group.invalid);
+    this.openGroups = ['piece-' + Math.max(0, firstInvalid)];
     // 规格模式下也保存本票实重，客户切回按实重时可以继续使用。
     const sizeWeight = sizes.length && this.sizes.valid
       ? sizes.reduce((sum, row) => sum + row.Piece * row.Weight, 0) : 0;
     this.actualWeightControl.setValue(draft.ActualWeight > 0 ? draft.ActualWeight : sizeWeight || '');
-    const cargo = text(draft.ProductContentTypeName);
+    return requiresReview || (draft.DeclaredValue != null && !validDollars);
+  }
+
+  private applyInquiryCargo(draft: InquiryDraft): boolean {
+    const cargo = (draft.ProductContentTypeName || '').trim().toUpperCase();
     if (cargo === 'DOC' || cargo === 'WPX') this.myForm.get('ProductContentType').setValue(cargo === 'DOC' ? '0' : '1');
     const prepaid = draft.ExcludesDutyPrepayment && this.priceRuleTemplateInfoList.find(
       rule => rule.Name === '关税预付' && this.isRuleChecked(rule.Id));
-    if (prepaid) issues.push('原文说明不用关税预付，当前已勾选，请核对后查询');
-    if (draft.CargoAttributeNames?.length) {
-      this.selectRuleIds = prepaid ? [prepaid.Id] : [];
-      issues.push('请核对整票属性并按需勾选：' + draft.CargoAttributeNames.join('、'));
-    }
-    this.sizeNotice = draft.Sizes.length ? '' : (draft.Piece > 1 ? '识别到 ' + draft.Piece + ' 件。' : '') + 'AI 未解析出尺寸，本次按实重查价。';
-    this.inquiryNotice = issues.join('；') + (issues.length ? '。' : '') + this.sizeNotice;
-    if (!issues.length && this.canSubmit) {
-      void this.doCalculate();
-    }
+    // 货物属性会影响附加费。保留关税预付冲突项，由客户核对后手动查询。
+    const hasAttributes = draft.CargoAttributeNames?.some(name => name.trim());
+    if (hasAttributes) this.selectRuleIds = prepaid ? [prepaid.Id] : [];
+    return !!(prepaid || hasAttributes);
   }
 
-  private inquirySizes(rows: InquirySize[], weight: number, count: number, issues: string[]) {
-    if (rows.length > 100) {
-      issues.push('按件查价每票最多支持 100 件，请核对规格');
-      return [];
-    }
+  // 校验和回填共用取值范围，超限的字段留空，供客户补填。
+  private inquiryInteger(value: number | null, maximum: number): number | null {
+    return Number.isInteger(value) && value > 0 && value <= maximum ? value : null;
+  }
+
+  private inquirySizes(rows: InquirySize[], weight: number, count: number) {
+    if (rows.length > 100) return { sizes: [], requiresReview: true };
     let totalWeight = 0;
     let totalPieces = 0;
     let complete = true;
-    rows.forEach((row, index) => {
-      if (row.CargoAttributeNames?.length) issues.push('请核对第 ' + (index + 1) + ' 行单件属性：' + row.CargoAttributeNames.join('、'));
-      complete = complete && Number.isInteger(row.Piece) && row.Piece > 0 && row.Piece <= 2147483647 && row.Weight > 0 &&
-        [row.Length, row.Width, row.Height].every(n => Number.isInteger(n) && n > 0 && n <= 999);
+    for (const row of rows) {
+      complete = complete && this.inquiryInteger(row.Piece, 2147483647) !== null && row.Weight > 0 &&
+        [row.Length, row.Width, row.Height].every(n => this.inquiryInteger(n, 999) !== null);
       totalPieces += row.Piece;
       totalWeight += row.Weight * row.Piece;
-    });
-    if (totalPieces > 100) issues.push('按件查价每票最多支持 100 件');
-    if (!complete) issues.push('请核对每行的件数、实重和长宽高');
-    else if (rows.length && ((weight > 0 && Math.round(weight * 10000) !== Math.round(totalWeight * 10000)) ||
-      (count != null && totalPieces !== count))) {
-      issues.push('按件合计与整票重量或件数不一致，请核对后重填规格或仅按实重查询');
-      return [];
     }
-    return rows;
+    // 单件和整票合计冲突时，不能让明细覆盖客户提供的整票实重。
+    const weightMismatch = weight > 0 && Math.round(weight * 10000) !== Math.round(totalWeight * 10000);
+    const countMismatch = count != null && totalPieces !== count;
+    if (rows.length && complete && (weightMismatch || countMismatch)) {
+      return { sizes: [], requiresReview: true };
+    }
+    const hasAttributes = rows.some(row => row.CargoAttributeNames?.some(name => name.trim()));
+    return { sizes: rows, requiresReview: !complete || totalPieces > 100 || hasAttributes };
   }
 
   constructor(
@@ -190,7 +230,6 @@ export class CalculationPage implements OnInit, OnDestroy {
     public formBuilder: FormBuilder,
     private router: Router,
     private alertController: AlertController,
-    public countryAutoCompleteService: CountryAutoCompleteService,
     private calculationState: CalculationStateService,
     private readonly uiFeedback: UiFeedbackService,
 
@@ -202,12 +241,12 @@ export class CalculationPage implements OnInit, OnDestroy {
       ProductContentType: ["1", Validators.required],
       countryId: ["", Validators.required],
       actualWeight: ["", Validators.required],
-      declaredValue: [],
+      declaredValue: ["", Validators.min(0)],
       postalCode: [],
       city: [],
       isEditSize: [false],
       sizes: this.formBuilder.array([this.createSizeForm()]),
-      piece: [1, [Validators.required, Validators.min(1)]],
+      piece: [1, [Validators.required, Validators.min(1), Validators.max(100), Validators.pattern(/^[0-9]+$/)]],
     });
   }
   ngOnInit(): void {
@@ -224,6 +263,7 @@ export class CalculationPage implements OnInit, OnDestroy {
       const list = Array.isArray(res) ? res : [];
       this.countryList = list;
       this.countrySearch = list;
+      this.tryOpenInquiry();
     });
     this.myForm.get("piece")?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe((piece: number) => {
       if (!Number.isInteger(Number(piece)) || piece <= 0 || piece > 100) {
@@ -231,6 +271,7 @@ export class CalculationPage implements OnInit, OnDestroy {
       }
 
       if (piece < this.sizes.length) {
+        this.openGroups = ['piece-' + (piece - 1)];
         for (let i = this.sizes.length; i > piece; i--) {
           this.sizes.removeAt(i - 1);
         }
@@ -245,7 +286,6 @@ export class CalculationPage implements OnInit, OnDestroy {
       this.applyWeightMode(!!isEditSize);
     });
 
-    this.applyModeRules();
     this.applyWeightMode(false);
   }
 
@@ -266,12 +306,13 @@ export class CalculationPage implements OnInit, OnDestroy {
   }
 
   private createSizeForm() {
+    const dimensions = [Validators.required, Validators.min(1), Validators.max(999), Validators.pattern(/^[0-9]+$/)];
     return this.formBuilder.group({
-      Piece: [1, [Validators.required, Validators.min(1)]],
-      Weight: [1, [Validators.required, Validators.min(1)]],
-      Length: [1, [Validators.required, Validators.min(1)]],
-      Width: [1, [Validators.required, Validators.min(1)]],
-      Height: [1, [Validators.required, Validators.min(1)]],
+      Piece: [1, [Validators.required, Validators.min(1), Validators.pattern(/^[0-9]+$/)]],
+      Weight: [null, this.weightValidators],
+      Length: [null, dimensions],
+      Width: [null, dimensions],
+      Height: [null, dimensions],
       PieceRules: [this.mapNewPieceRules],
       SeletedTemplateRules: [[]]
     });
@@ -284,17 +325,6 @@ export class CalculationPage implements OnInit, OnDestroy {
     });
   }
 
-  private applyModeRules() {
-    const sizeControl = this.myForm.get('isEditSize');
-    if (this.calculateMode === '2') {
-      sizeControl.enable({ emitEvent: false });
-    } else {
-      sizeControl.disable({ emitEvent: false });
-    }
-
-    this.applyWeightMode(!!sizeControl.value);
-  }
-
   loadFilterOptions() {
     this.filterStatus = 'loading';
     this.service.getCalculationProducts().pipe(takeUntil(this.destroy$)).subscribe({
@@ -302,6 +332,7 @@ export class CalculationPage implements OnInit, OnDestroy {
         this.productOptions = products;
         this.updateTransportOptions();
         this.filterStatus = 'ready';
+        this.tryOpenInquiry();
       },
       error: () => this.filterStatus = 'error'
     });
@@ -321,25 +352,26 @@ export class CalculationPage implements OnInit, OnDestroy {
     channels.setValue(channels.value.filter((id: number) => options.has(id)));
   }
 
-  private matchInquiryOptions(names: string[] | null, options: CalculationOption[], label: string, issues: string[]) {
+  private matchInquiryOptions(names: string[] | null, options: CalculationOption[]) {
+    let requiresReview = false;
     const ids: number[] = [];
     for (const name of new Set((names || []).map(value => value.trim()).filter(value => value && value !== '不限'))) {
       const matches = options.filter(option => option.Name.trim().toUpperCase() === name.toUpperCase());
       if (matches.length === 1) {
         if (!ids.includes(matches[0].Id)) ids.push(matches[0].Id);
       } else {
-        issues.push('请核对' + label + '：' + name);
+        requiresReview = true;
       }
     }
-    return ids;
+    return { ids, requiresReview };
   }
 
   private applyWeightMode(isEditSize: boolean) {
     const actualWeightControl = this.myForm.get("actualWeight");
-    const sizeMode = this.calculateMode === "2" && !!isEditSize;
+    // 精简模式仅折叠界面，只有明确切换计重方式才停用明细。
 
     const rowCount = this.myForm.get("piece");
-    if (sizeMode) {
+    if (isEditSize) {
       rowCount.enable({ emitEvent: false });
       this.sizes.enable({ emitEvent: false });
       actualWeightControl?.clearValidators();
@@ -347,7 +379,7 @@ export class CalculationPage implements OnInit, OnDestroy {
     } else {
       rowCount.disable({ emitEvent: false });
       this.sizes.disable({ emitEvent: false });
-      actualWeightControl?.setValidators([Validators.required, Validators.min(0.01)]);
+      actualWeightControl?.setValidators(this.weightValidators);
       actualWeightControl?.enable({ emitEvent: false });
     }
 
@@ -380,19 +412,24 @@ export class CalculationPage implements OnInit, OnDestroy {
   }
 
   get isSizeMode() {
-    return this.calculateMode === "2" && !!this.myForm.get("isEditSize")?.value;
+    return !!this.myForm.get("isEditSize")?.value;
   }
 
   get submitHint() {
     if (!this.selectedCountry) {
       return "请先选择有效国家";
     }
-    if (this.isSizeMode && (Number(this.myForm.get('piece').value) > 100 ||
-        this.sizes.controls.reduce((sum, row) => sum + Number(row.get('Piece').value || 0), 0) > 100)) {
+    if (this.isSizeMode && this.myForm.get('piece').invalid) {
+      return '规格组数请填写 1 至 100 的整数';
+    }
+    if (this.isSizeMode && this.sizes.controls.reduce((sum, row) => sum + Number(row.get('Piece').value || 0), 0) > 100) {
       return '按件查价每票最多支持 100 件。';
     }
     if (this.isSizeMode && this.sizes.invalid) {
-      return "请完善规格尺寸信息";
+      return this.calculateMode === '1' ? '请展开补充信息，补齐规格或关闭按件填写' : '请补齐每组的件数、单件实重和长宽高';
+    }
+    if (this.myForm.get('declaredValue').invalid) {
+      return '请在补充信息中填写非负的美元申报价值';
     }
     if (this.actualWeightControl?.enabled && this.actualWeightControl.invalid) {
       return "请输入有效重量";
@@ -405,7 +442,6 @@ export class CalculationPage implements OnInit, OnDestroy {
 
   private setSelectedCountry(item: any) {
     this.showCountryList = false;
-    this.countryInput = item.Name;
     this.myForm.get("countryId")?.setValue(item.Name, { emitEvent: false });
     this.myForm.get("countryId")?.markAsTouched();
     this.selectedCountry = item;
@@ -504,32 +540,26 @@ export class CalculationPage implements OnInit, OnDestroy {
   }
 
   private buildPayload() {
-    const formValue = this.myForm.getRawValue();
-    const payload: any = {
-      ...formValue,
-      ProductTypeIdList: formValue.ProductTypeIdList.join(',') || '-1',
-      ModeOfTransportIdList: formValue.ModeOfTransportIdList.join(',') || '0',
+    const form = this.myForm.getRawValue();
+    // 仅提交计价字段。规格组数和包装选项列表属于页面状态，不能作为件数和已选属性提交。
+    const sizes = this.isSizeMode ? this.sizes.controls.map(group => {
+      const { Piece, Weight, Length, Width, Height, SeletedTemplateRules } = group.getRawValue();
+      return { Piece, Weight, Length, Width, Height, SeletedTemplateRules };
+    }) : [];
+    const totalWeight = sizes.reduce((sum, row) => sum + row.Piece * row.Weight, 0);
+    return {
+      postalCode: (form.postalCode ?? '').trim(),
+      city: (form.city ?? '').trim(),
+      declaredValue: form.declaredValue ?? '',
+      ProductTypeIdList: form.ProductTypeIdList.join(',') || '-1',
+      ModeOfTransportIdList: form.ModeOfTransportIdList.join(',') || '0',
+      ProductContentType: form.ProductContentType,
       countryId: this.selectedCountry?.Id,
-      SeletedTemplateRules: this.selectRuleIds,
+      SeletedTemplateRules: this.selectRuleIds.slice(),
+      actualWeight: sizes.length ? Math.round(totalWeight * 10000) / 10000 : form.actualWeight,
+      piece: sizes.length ? sizes.reduce((sum, row) => sum + Number(row.Piece), 0) : 1,
+      sizes
     };
-
-    if (!this.isSizeMode || this.calculateMode === "1") {
-      payload.sizes = [];
-      // 表单中的 piece 是规格行数，按整票实重计价时不能带入。
-      payload.piece = 1;
-      payload.isEditSize = false;
-    } else {
-      // 按件计价只提交明细重量，暂存的整票实重留给界面切换。
-      payload.actualWeight = "";
-    }
-
-    if (this.calculateMode === "1") {
-      payload.postalCode = "";
-      payload.city = "";
-      payload.declaredValue = "";
-    }
-
-    return payload;
   }
 
   async doCalculate() {
@@ -547,7 +577,7 @@ export class CalculationPage implements OnInit, OnDestroy {
       return;
     }
 
-    if (this.calculating) return;
+    if (this.calculating || !this.canSubmit) return;
     this.calculating = true;
     const revision = this.viewRevision;
     const loading = await this.uiFeedback.presentLoading('正在计算报价，请稍候...');
@@ -561,7 +591,7 @@ export class CalculationPage implements OnInit, OnDestroy {
     const payload = this.buildPayload();
     // 规格模式统计本次提交的明细，按实重时优先采用该票识别出的总件数。
     const forecastPieces = payload.sizes.length
-      ? payload.sizes.reduce((sum, row) => sum + Number(row.Piece), 0)
+      ? payload.piece
       : this.inquiryPieceCount ?? 1;
     this.service
       .calculate(payload)
@@ -579,14 +609,14 @@ export class CalculationPage implements OnInit, OnDestroy {
             const selectedRules = this.priceRuleTemplateInfoList.filter(rule => payload.SeletedTemplateRules.includes(rule.Id))
               .map(rule => rule.Name as string);
             this.calculationState.forecastParameters = { country: payload.countryId, type: payload.ProductContentType,
-              weight: payload.actualWeight || (payload.sizes || []).reduce((sum, row) => sum + Number(row.Piece) * Number(row.Weight), 0),
+              weight: payload.actualWeight,
               piece: forecastPieces, postal: payload.postalCode || '',
               value: payload.declaredValue ?? '', prepaid: Number(selectedRules.includes('关税预付')),
               separate: Number(selectedRules.includes('单独报关')), vat: Number(selectedRules.includes('开专票')),
               battery: selectedRules.find(code => ['PI966', 'PI967', 'PI969', 'PI970'].includes(code)) || '' };
-            this.calculationState.sizeNotice = !payload.sizes.length ? this.sizeNotice : '';
             this.calculationState.setCalculationResults(res);
             this.calculationState.clearCurrentDetail();
+            this.returningFromResults = true;
             this.router.navigateByUrl('/member/calculation/calculation-list');
             return;
           }
@@ -629,25 +659,41 @@ export class CalculationPage implements OnInit, OnDestroy {
     this.updatePieceRules(pieceIndex, ruleIndex, checked);
   }
 
-  copyPreviousSize(pieceIndex: number) {
-    if (pieceIndex <= 0) {
-      return;
+  @ViewChildren('unitWeight') unitWeights: QueryList<IonInput>;
+  openGroups: string[] = ['piece-0'];
+
+  get sizeSummary(): string {
+    if (!this.isSizeMode) return '';
+    if (this.myForm.get('piece').invalid || this.sizes.invalid) return '规格待补齐';
+    let pieces = 0;
+    let weight = 0;
+    let volume = 0;
+    for (const row of this.sizes.controls) {
+      const size = row.value;
+      pieces += Number(size.Piece);
+      weight += size.Piece * size.Weight;
+      volume += size.Piece * size.Length * size.Width * size.Height;
     }
+    if (pieces > 100) return '合计超过 100 件，请调整';
+    return pieces + ' 件 · ' + Math.round(weight * 10000) / 10000 + ' kg · ' + Number((volume / 1000000).toFixed(6)) + ' m³';
+  }
 
-    const previous = this.sizes.at(pieceIndex - 1);
-    const current = this.sizes.at(pieceIndex);
-    const valueFields = ["Piece", "Weight", "Length", "Width", "Height"];
+  get extraSummary(): string {
+    const { postalCode, city, declaredValue } = this.myForm.value;
+    const amount = declaredValue != null && declaredValue !== '' ? declaredValue + ' USD' : '';
+    return [postalCode && '邮编 ' + postalCode, city, amount, this.sizeSummary].filter(Boolean).join(' · ');
+  }
 
-    valueFields.forEach((field) => {
-      current.get(field)?.setValue(previous.get(field)?.value);
-    });
+  private resetPieceRows() {
+    this.sizes.clear();
+    this.addSizeRow();
+    this.myForm.patchValue({ piece: 1, isEditSize: false });
+    this.openGroups = ['piece-0'];
+  }
 
-    const prevRules = (previous.get("PieceRules")?.value || []) as Array<any>;
-    const clonedRules = prevRules.map((rule) => ({ ...rule }));
-    const selectedIds = clonedRules.filter((rule) => rule.Checked).map((rule) => rule.ObjectId);
-
-    current.get("PieceRules")?.setValue(clonedRules);
-    current.get("SeletedTemplateRules")?.setValue(selectedIds);
+  clearExtras() {
+    this.resetPieceRows();
+    this.myForm.patchValue({ postalCode: '', city: '', declaredValue: '' });
   }
 
   sizePreview(pieceIndex: number) {
@@ -657,28 +703,44 @@ export class CalculationPage implements OnInit, OnDestroy {
     const width = sizeGroup.get("Width")?.value || "-";
     const height = sizeGroup.get("Height")?.value || "-";
 
-    return `${weight}kg / ${length}x${width}x${height}cm`;
+    return `${sizeGroup.get("Piece").value || "-"} 件 · ${weight} kg/件 · ${length}×${width}×${height} cm`;
   }
 
   addSizeRow() {
     this.sizes.push(this.createSizeForm());
   }
 
-  addSize() {
-    const nextPiece = this.sizes.length + 1;
-    this.myForm.get("piece")?.setValue(nextPiece);
+  addSize(copyIndex?: number) {
+    const index = this.sizes.length;
+    if (index >= 100) return;
+    this.myForm.get('piece').setValue(index + 1);
+    if (copyIndex !== undefined) {
+      const source = this.sizes.at(copyIndex).getRawValue();
+      // 复制独立的属性勾选状态，编辑新组不会影响原组。
+      this.sizes.at(index).patchValue({
+        ...source, PieceRules: source.PieceRules.map((rule: PieceRule) => ({ ...rule })),
+        SeletedTemplateRules: [...source.SeletedTemplateRules]
+      });
+    }
+    this.openGroups = ['piece-' + index];
+    this.unitWeights.changes.pipe(take(1), takeUntil(this.destroy$)).subscribe(() => {
+      void this.unitWeights.last?.setFocus();
+    });
   }
 
-  removeSize() {
-    const nextPiece = Math.max(1, this.sizes.length - 1);
-    this.myForm.get("piece")?.setValue(nextPiece);
+  removeSize(index: number) {
+    if (this.sizes.length === 1) {
+      this.resetPieceRows();
+      return;
+    }
+    this.sizes.removeAt(index);
+    this.myForm.get('piece').setValue(this.sizes.length);
+    this.openGroups = ['piece-' + Math.min(index, this.sizes.length - 1)];
   }
 
   segmentChanged(ev: CustomEvent) {
-    this.inquiryNotice = '';
     this.showCountryList = false;
     this.hasCountryValidationError = false;
     this.calculateMode = ev.detail.value as string;
-    this.applyModeRules();
   }
 }

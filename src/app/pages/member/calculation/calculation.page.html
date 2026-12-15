@@ -12,7 +12,7 @@
   </ion-toolbar>
 </ion-header>
 
-<ion-modal class="inquiry-modal" aria-labelledby="inquiry-heading" [isOpen]="inquiryOpen"
+<ion-modal class="inquiry-modal" aria-labelledby="inquiry-heading" [isOpen]="inquiryOpen" [backdropDismiss]="false"
   (willDismiss)="closeInquiry()" (didDismiss)="finishInquiryDismissal()">
   <ng-template>
     <section class="inquiry-panel">
@@ -26,14 +26,14 @@
           placeholder="例如：美国 2 kg，DHL，邮编 02108" [formControl]="inquiryText" [readonly]="parsing"
           [maxlength]="4000" (keydown)="inquiryKeydown($event)"></ion-textarea>
         <aside class="inquiry-disclaimer" role="note">
-          <p>请核对信息是否正确，有误请修改。</p>
+          <p>条件齐全时自动查价，请核对识别结果。缺少的信息可在表单补填。</p>
         </aside>
         <div *ngIf="parsing || inquiryError" class="inquiry-status" [class.is-error]="!parsing" role="status">
           <ion-icon *ngIf="!parsing" name="alert-circle-outline" aria-hidden="true"></ion-icon>
           <span>{{ parsing ? '正在识别询价…' : inquiryError }}</span>
           <ion-progress-bar *ngIf="parsing" type="indeterminate" aria-hidden="true"></ion-progress-bar>
         </div>
-        <ion-button class="inquiry-confirm" expand="block" (click)="parseInquiry()" [disabled]="parsing || !inquiryText.value.trim()">确认</ion-button>
+        <ion-button class="inquiry-confirm" expand="block" (click)="parseInquiry()" [disabled]="parsing || !inquiryText.value.trim()">识别并查价</ion-button>
       </div>
     </section>
   </ng-template>
@@ -45,7 +45,7 @@
       <ion-card class="mode-card">
         <ion-card-content>
 
-          <ion-segment [(ngModel)]="calculateMode" [ngModelOptions]="{standalone: true}" (ionChange)="segmentChanged($event)">
+          <ion-segment [value]="calculateMode" (ionChange)="segmentChanged($event)">
             <ion-segment-button value="1">
               <ion-label>精简模式</ion-label>
             </ion-segment-button>
@@ -53,6 +53,11 @@
               <ion-label>完整模式</ion-label>
             </ion-segment-button>
           </ion-segment>
+          <div class="extra-overview" *ngIf="calculateMode === '1' && extraSummary">
+            <strong>补充信息</strong>
+            <span>{{ extraSummary }}</span>
+            <ion-button fill="clear" size="small" type="button" (click)="calculateMode = '2'">展开修改</ion-button>
+          </div>
         </ion-card-content>
       </ion-card>
 
@@ -60,7 +65,6 @@
 
         <ion-card-content>
           <ion-list class="calc-form-list" lines="full">
-            <ion-note *ngIf="inquiryNotice" class="inquiry-review-note" role="status">{{ inquiryNotice }}</ion-note>
             <ion-item class="form-item-inline">
               <ion-label class="inline-label">产品类型</ion-label>
               <ion-select aria-label="产品类型" class="inline-control" formControlName="ProductTypeIdList" [multiple]="true"
@@ -111,13 +115,16 @@
               </ion-item>
             </ion-list>
 
+            <ion-item *ngIf="isSizeMode" class="form-item-inline">
+              <ion-label class="ion-text-wrap"><strong>按件汇总</strong><p>{{ sizeSummary }}</p></ion-label>
+            </ion-item>
             <ion-item *ngIf="!isSizeMode" class="form-item-inline" [class.invalid-field]="isWeightErrorVisible">
               <ion-label class="inline-label">重量(kg) *</ion-label>
               <ion-input aria-label="重量" class="inline-control" type="number" formControlName="actualWeight" inputmode="decimal"
                 placeholder="请输入重量"></ion-input>
             </ion-item>
             <div class="validation-errors" *ngIf="isWeightErrorVisible">
-              <div class="error-message">请输入有效重量，需大于 0</div>
+              <div class="error-message">重量至少为 0.0001 kg</div>
             </div>
           </ion-list>
         </ion-card-content>
@@ -125,7 +132,8 @@
 
       <ion-card class="panel-card" *ngIf="calculateMode === '2'">
         <ion-card-header>
-          <ion-card-title>高级参数</ion-card-title>
+          <ion-card-title>补充信息</ion-card-title>
+          <ion-card-subtitle>选填，切换到精简模式后仍参与查价</ion-card-subtitle>
         </ion-card-header>
         <ion-card-content>
           <ion-list class="calc-form-list" lines="full">
@@ -142,16 +150,18 @@
             </ion-item>
 
             <ion-item class="form-item-inline">
-              <ion-label class="inline-label">申报价值</ion-label>
+              <ion-label class="inline-label">申报价值 (USD)</ion-label>
               <ion-input aria-label="申报价值" class="inline-control" type="number" formControlName="declaredValue" inputmode="decimal"
                 placeholder="可选"></ion-input>
             </ion-item>
 
+            <ion-note color="danger" *ngIf="myForm.get('declaredValue').invalid">申报价值不能小于 0。</ion-note>
+
             <ion-item class="toggle-item">
-              <ion-label>输入规格尺寸</ion-label>
+              <ion-label>按件填写规格</ion-label>
               <ion-toggle aria-label="输入规格尺寸" formControlName="isEditSize" slot="end"></ion-toggle>
             </ion-item>
-            <ion-note class="toggle-note" color="medium">开启后将按尺寸计算体积重，实际重量输入将自动关闭</ion-note>
+            <ion-note class="toggle-note" color="medium">开启后按规格汇总实重，关闭后按整票实重查价。</ion-note>
 
           </ion-list>
 
@@ -161,20 +171,19 @@
               <ion-card-subtitle>支持多件货品，按单件填写尺寸更准确</ion-card-subtitle>
             </ion-card-header>
             <ion-card-content>
-              <ion-item class="piece-item">
-                <ion-input aria-label="总件数" type="number" formControlName="piece" min="1" inputmode="numeric"
-                  label="总件数" labelPlacement="stacked"></ion-input>
+              <ion-item>
+                <ion-input type="number" aria-label="规格组数" formControlName="piece" min="1" max="100" inputmode="numeric"
+                  label="规格组数" labelPlacement="fixed"></ion-input>
               </ion-item>
-
+              <div class="size-totals" role="status">{{ sizeSummary }}</div>
               <div formArrayName="sizes">
-                <ion-accordion-group [multiple]="true" value="piece-0">
+                <ion-accordion-group [multiple]="true" [value]="openGroups">
                   <ion-accordion *ngFor="let size of sizes.controls; let i = index" class="size-block" [value]="'piece-' + i">
                     <ion-item slot="header" color="light" [formGroupName]="i">
                       <ion-label>
-                        <h3>第 {{ i + 1 }} 件</h3>
+                        <h3>规格 {{ i + 1 }} <ion-text color="danger" *ngIf="size.invalid && size.touched">待补齐</ion-text></h3>
                         <p>{{ sizePreview(i) }}</p>
                       </ion-label>
-                      <ion-button fill="clear" size="small" type="button" *ngIf="i > 0" (click)="copyPreviousSize(i)">复制上一件</ion-button>
                     </ion-item>
 
                     <div class="ion-padding" slot="content" [formGroupName]="i">
@@ -182,42 +191,52 @@
                         <ion-row>
                           <ion-col size="6" size-md="4">
                             <ion-item>
-                              <ion-input aria-label="件数" type="number" formControlName="Piece" inputmode="numeric"
+                              <ion-input aria-label="件数" type="number" formControlName="Piece"
+                                [class.size-invalid]="size.get('Piece').invalid && size.touched" inputmode="numeric"
                                 label="件数" labelPlacement="stacked"></ion-input>
                             </ion-item>
                           </ion-col>
                           <ion-col size="6" size-md="4">
                             <ion-item>
-                              <ion-input aria-label="重" type="number" formControlName="Weight" inputmode="decimal"
-                                label="重(KG)" labelPlacement="stacked"></ion-input>
+                              <ion-input #unitWeight aria-label="单件实重" type="number" formControlName="Weight"
+                                [class.size-invalid]="size.get('Weight').invalid && size.touched" inputmode="decimal"
+                                label="单件实重 (kg)" labelPlacement="stacked"></ion-input>
                             </ion-item>
                           </ion-col>
                           <ion-col size="6" size-md="4">
                             <ion-item>
-                              <ion-input aria-label="长" type="number" formControlName="Length" inputmode="decimal"
+                              <ion-input aria-label="长" type="number" formControlName="Length"
+                                [class.size-invalid]="size.get('Length').invalid && size.touched" inputmode="numeric"
                                 label="长(CM)" labelPlacement="stacked"></ion-input>
                             </ion-item>
                           </ion-col>
                           <ion-col size="6" size-md="4">
                             <ion-item>
-                              <ion-input aria-label="宽" type="number" formControlName="Width" inputmode="decimal"
+                              <ion-input aria-label="宽" type="number" formControlName="Width"
+                                [class.size-invalid]="size.get('Width').invalid && size.touched" inputmode="numeric"
                                 label="宽(CM)" labelPlacement="stacked"></ion-input>
                             </ion-item>
                           </ion-col>
                           <ion-col size="6" size-md="4">
                             <ion-item>
-                              <ion-input aria-label="高" type="number" formControlName="Height" inputmode="decimal"
+                              <ion-input aria-label="高" type="number" formControlName="Height"
+                                [class.size-invalid]="size.get('Height').invalid && size.touched" inputmode="numeric"
                                 label="高(CM)" labelPlacement="stacked"></ion-input>
                             </ion-item>
                           </ion-col>
                         </ion-row>
                       </ion-grid>
 
+                      <ion-note color="danger" *ngIf="size.invalid && size.touched">件数须为正整数，单件实重至少为 0.0001 kg，长宽高为 1 至 999 的整数。</ion-note>
                       <div class="piece-rule-list">
                         <ion-chip *ngFor="let rule of size.value.PieceRules; let j = index" [outline]="!rule.Checked"
                           [color]="rule.Checked ? 'primary' : 'medium'" (click)="togglePieceRule(i, j)">
                           <ion-label>{{ rule.ObjectName }}</ion-label>
                         </ion-chip>
+                      </div>
+                      <div class="size-action-row">
+                        <ion-button type="button" size="small" fill="outline" [disabled]="sizes.length >= 100" (click)="addSize(i)">复制本组</ion-button>
+                        <ion-button type="button" size="small" color="danger" fill="clear" (click)="removeSize(i)">删除本组</ion-button>
                       </div>
                     </div>
                   </ion-accordion>
@@ -225,11 +244,14 @@
               </div>
 
               <div class="size-action-row">
-                <ion-button fill="outline" *ngIf="sizes.length > 1" (click)="removeSize()" type="button">减少一件</ion-button>
-                <ion-button (click)="addSize()" type="button">增加一件</ion-button>
+                <ion-button fill="outline" [disabled]="sizes.length >= 100" (click)="addSize()" type="button">添加规格</ion-button>
               </div>
             </ion-card-content>
           </ion-card>
+          <div class="size-action-row">
+            <ion-button fill="clear" type="button" (click)="clearExtras()">清空补充信息</ion-button>
+            <ion-button fill="clear" type="button" (click)="calculateMode = '1'">收起</ion-button>
+          </div>
         </ion-card-content>
       </ion-card>
 

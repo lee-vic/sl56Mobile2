@@ -57,13 +57,6 @@ ion-content.calc-content {
     color: var(--calc-title);
 }
 
-.inquiry-review-note {
-    display: block;
-    padding: 8px 0;
-    color: var(--calc-subtitle);
-    line-height: 1.5;
-}
-
 .calc-form-list {
     background: transparent;
     padding-bottom: 0;
@@ -271,8 +264,28 @@ ion-content.calc-content {
     font-size: 15px;
 }
 
-.piece-item {
-    --min-height: 70px;
+.extra-overview,
+.size-totals {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: var(--calc-soft-radius);
+    background: #eef6ff;
+    color: #214d7a;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+.extra-overview span {
+    flex: 1 1 140px;
+}
+
+.size-invalid {
+    --color: var(--ion-color-danger);
+    border-bottom: 2px solid var(--ion-color-danger);
 }
 
 .size-block {

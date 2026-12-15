@@ -150,7 +150,7 @@ describe('CalculationPage', () => {
 
     component.onCountryClear();
 
-    expect(component.countryInput).toBe('');
+    expect(component.countryControl.value).toBe('');
     expect(component.countrySearch).toEqual(component.countryList);
     expect(component.selectedCountry).toBeNull();
     expect(component.showCountryList).toBe(false);
@@ -189,6 +189,18 @@ describe('CalculationPage', () => {
     component.myForm.get('actualWeight')?.setValue('5');
 
     expect(component.submitHint).toBe('');
+  });
+
+  it('整票和按件查价均保留最低有效实重', () => {
+    const unitWeight = component.sizes.at(0).get('Weight');
+    for (const bySize of [false, true]) {
+      component.myForm.get('isEditSize').setValue(bySize);
+      const control = bySize ? unitWeight : component.actualWeightControl;
+      control.setValue(0.00001);
+      expect(control.invalid).toBe(true);
+      control.setValue(0.0001);
+      expect(control.valid).toBe(true);
+    }
   });
 
   it('should show country list on focus', () => {
