@@ -30,14 +30,9 @@ async function prepare(page: Page, draft = {}, landOnly = false) {
     await route.fulfill({ json });
   });
   await page.goto('/member/calculation');
-  if (!landOnly) await dismissDefaultInquiry(page);
+  await expect(page.getByRole('button', { name: 'AI查价', exact: true })).toBeEnabled();
+  await expect(page.locator('ion-modal textarea')).toHaveCount(0);
   return quotes;
-}
-
-async function dismissDefaultInquiry(page: Page) {
-  await expect(page.locator('ion-modal textarea')).toBeVisible();
-  await page.getByRole('button', { name: '取消' }).click();
-  await expect(page.locator('ion-modal textarea')).toBeHidden();
 }
 
 async function confirmInquiry(page: Page, text = '美国 2KG') {
@@ -360,13 +355,10 @@ test('缺少重量时留在表单，补填后只查一次', async ({ page }) => 
   expect(Number(quotes[0].actualWeight)).toBe(0.0001);
 });
 
-test('仅有陆运产品时从默认弹窗解析并按本票产品查价', async ({ page }) => {
+test('仅有陆运产品时手动打开 AI 查价并按本票产品查价', async ({ page }) => {
   const quotes = await prepare(page, { ProductTypeNames: ['陆运'], ModeOfTransportNames: ['陆运专线'] }, true);
-  const input = page.locator('ion-modal textarea');
-  await expect(input).toBeVisible();
   expect(quotes).toHaveLength(0);
-  await input.fill('美国 2KG 陆运专线');
-  await input.press('Enter');
+  await confirmInquiry(page, '美国 2KG 陆运专线');
   await expect.poll(() => quotes.length).toBe(1);
   expect(quotes[0]).toMatchObject({ ProductTypeIdList: '4', ModeOfTransportIdList: '7' });
 });

@@ -39,31 +39,13 @@ export class CalculationPage implements OnInit, OnDestroy {
   parsing = false;
   calculating = false;
   inquiryError = '';
-  private returningFromResults = false;
   // 整票和单件沿用服务端请求模型的最低重量，单位为 kg。
   private readonly weightValidators = [Validators.required, Validators.min(0.0001)];
   private inquiryPieceCount: number | null = null;
   private pendingInquiry: InquiryDraft | null = null;
   private readonly cancelParsing$ = new Subject<void>();
 
-  private autoOpenPending = false;
-
-  ionViewDidEnter() {
-    // 从报价或预报返回时保留本票表单，直接修改即可重新查价。
-    this.autoOpenPending = !this.returningFromResults;
-    this.returningFromResults = false;
-    this.tryOpenInquiry();
-  }
-
-  // Ionic 会缓存页面，国家和产品也可能在入场动画结束后才加载完成。
-  private tryOpenInquiry() {
-    if (this.autoOpenPending && this.countryList.length && this.filterStatus === 'ready' && !this.calculating) {
-      this.openInquiry();
-    }
-  }
-
   openInquiry() {
-    this.autoOpenPending = false;
     if (this.inquiryOpen) return;
     this.inquiryError = '';
     this.inquiryText.reset();
@@ -83,7 +65,6 @@ export class CalculationPage implements OnInit, OnDestroy {
   }
 
   ionViewWillLeave() {
-    this.autoOpenPending = false;
     this.viewRevision++;
     this.leavePage$.next();
     this.pendingInquiry = null;
@@ -263,7 +244,6 @@ export class CalculationPage implements OnInit, OnDestroy {
       const list = Array.isArray(res) ? res : [];
       this.countryList = list;
       this.countrySearch = list;
-      this.tryOpenInquiry();
     });
     this.myForm.get("piece")?.valueChanges.pipe(takeUntil(this.destroy$)).subscribe((piece: number) => {
       if (!Number.isInteger(Number(piece)) || piece <= 0 || piece > 100) {
@@ -332,7 +312,6 @@ export class CalculationPage implements OnInit, OnDestroy {
         this.productOptions = products;
         this.updateTransportOptions();
         this.filterStatus = 'ready';
-        this.tryOpenInquiry();
       },
       error: () => this.filterStatus = 'error'
     });
@@ -616,7 +595,6 @@ export class CalculationPage implements OnInit, OnDestroy {
               battery: selectedRules.find(code => ['PI966', 'PI967', 'PI969', 'PI970'].includes(code)) || '' };
             this.calculationState.setCalculationResults(res);
             this.calculationState.clearCurrentDetail();
-            this.returningFromResults = true;
             this.router.navigateByUrl('/member/calculation/calculation-list');
             return;
           }
