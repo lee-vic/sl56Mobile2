@@ -47,7 +47,7 @@
     <ion-item *ngFor="let row of batch?.Items">{{ row.FileName }} · {{ row.Error || (row.ForwardingDocumentId ? '已上传' : '检查通过') }}</ion-item>
   </section>
   <section *ngIf="isSelectionMode && getSelectedCount()">
-    <ion-button (click)="selectedFile('zip')">下载标签 ZIP</ion-button>
+    <ion-button [disabled]="zipBusy" (click)="selectedFile('zip')">下载标签 ZIP</ion-button>
     <ion-button *ngIf="!labelUrl" [disabled]="labelBusy" (click)="selectedFile('labels')">生成打印 PDF</ion-button>
     <ion-button *ngIf="labelUrl" (click)="openPreparedLabels()">打开打印 PDF</ion-button>
     <ion-button (click)="confirmPrinted()">登记已打印</ion-button>

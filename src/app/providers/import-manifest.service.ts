@@ -288,13 +288,19 @@ export class ImportManifestService {
     this.openUrl(url);
   }
 
-  getMergedLabels(ids: number[]) {
-    return this.http.get(this.baseUrl + '/GetDocumentsFile', { params: {ids: ids.join(','), kind: 'labels'},
+  getLabelFile(ids: number[], kind: 'zip' | 'labels') {
+    return this.http.get(this.baseUrl + '/GetDocumentsFile', { params: {ids: ids.join(','), kind},
       withCredentials: true, responseType: 'blob', observe: 'response' });
   }
 
-  openDocumentsFile(ids: number[], kind: 'zip' | 'labels' | 'manifest') {
-    this.openUrl(this.baseUrl + '/GetDocumentsFile?ids=' + ids.join(',') + '&kind=' + kind);
+  downloadLabelZip(zip: Blob) {
+    const url = URL.createObjectURL(new File([zip], '入仓标签.zip', { type: 'application/zip' }));
+    this.openUrl(url);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  openManifest(ids: number[]) {
+    this.openUrl(this.baseUrl + '/GetDocumentsFile?ids=' + ids.join(',') + '&kind=manifest');
   }
 
   markPrinted(ids: number[]) {

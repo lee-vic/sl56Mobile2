@@ -539,6 +539,20 @@ describe('ImportManifestService', () => {
     expect(openSpy).toHaveBeenCalledWith(baseUrl + '/DownloadDocument?id=123', '_blank');
   });
 
+  it('requests the ZIP with credentials and preserves the missing-label header', () => {
+    const zip = new Blob(['zip'], {type: 'application/zip'});
+    service.getLabelFile([10, 20], 'zip').subscribe(response => {
+      expect(response.body).toBe(zip);
+      expect(response.headers.get('X-BulkDownload-Failed')).toBe('20');
+    });
+    const req = httpMock.expectOne(request => request.url === baseUrl + '/GetDocumentsFile');
+    expect(req.request.params.get('ids')).toBe('10,20');
+    expect(req.request.params.get('kind')).toBe('zip');
+    expect(req.request.responseType).toBe('blob');
+    expect(req.request.withCredentials).toBe(true);
+    req.flush(zip, {headers: {'X-BulkDownload-Failed': '20'}});
+  });
+
   it('downloadLabel should open label download url', () => {
     const openSpy = spyOn(window, 'open').and.returnValue({} as Window);
 

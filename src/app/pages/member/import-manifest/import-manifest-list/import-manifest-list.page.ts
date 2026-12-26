@@ -26,6 +26,7 @@ export class ImportManifestListPage implements OnInit, OnDestroy {
   isSelectionMode: boolean = false;
   selectedIds: Set<number> = new Set();
   isBatchDeleting: boolean = false;
+  zipBusy = false;
 
   private searchDebounceTimer?: ReturnType<typeof setTimeout>;
   private listRequest?: Subscription;
@@ -109,16 +110,46 @@ export class ImportManifestListPage implements OnInit, OnDestroy {
     if (this.labelUrl) window.open(this.labelUrl, '_blank', 'noopener');
   }
 
+  // 下载和打印相互独立。下载期间即使列表刷新，也能按原单号提示缺少的标签。
+  private downloadLabels(ids: number[]) {
+    if (this.zipBusy) return;
+    const numbers = new Map(this.items.map(item => [item.Id, item.ObjectNo]));
+    this.zipBusy = true;
+    this.service.getLabelFile(ids, 'zip').pipe(
+      takeUntil(this.destroy$), finalize(() => this.zipBusy = false)
+    ).subscribe({
+      next: response => {
+        if (!response.body?.size || response.body.type !== 'application/zip') {
+          this.showAlert('下载失败', '未取得入仓标签，请刷新列表后重试。');
+          return;
+        }
+        this.service.downloadLabelZip(response.body);
+        const failed = (response.headers.get('X-BulkDownload-Failed') || '').split(',').filter(Boolean).map(Number);
+        if (failed.length) {
+          const missing = failed.map(id => numbers.get(id) || '第 ' + (ids.indexOf(id) + 1) + ' 条预报');
+          this.showAlert('部分标签未生成', '压缩包中缺少以下预报的入仓标签，请核对后重新下载：' + missing.join('、'));
+        }
+      },
+      error: error => this.showAlert('下载失败', error.status === 400
+        ? '未生成入仓标签，请核对所选预报后重新下载，每次最多下载 100 票。'
+        : '入仓标签下载中断，请稍后重试。')
+    });
+  }
+
   selectedFile(kind: 'zip' | 'labels' | 'manifest') {
     const ids = Array.from(this.selectedIds);
-    if (kind !== 'labels') {
-      this.service.openDocumentsFile(ids, kind);
+    if (kind === 'manifest') {
+      this.service.openManifest(ids);
+      return;
+    }
+    if (kind === 'zip') {
+      this.downloadLabels(ids);
       return;
     }
     this.resetLabelFile();
     this.includedIds = [];
     this.labelBusy = true;
-    this.labelRequest = this.service.getMergedLabels(ids).pipe(finalize(() => this.labelBusy = false)).subscribe({
+    this.labelRequest = this.service.getLabelFile(ids, 'labels').pipe(finalize(() => this.labelBusy = false)).subscribe({
       next: response => {
         // 合并文件可能只含部分预报。登记时只使用服务端确认已放入 PDF 的单号。
         const included = new Set((response.headers.get('X-MergePrint-Included') || '').split(',').map(Number));

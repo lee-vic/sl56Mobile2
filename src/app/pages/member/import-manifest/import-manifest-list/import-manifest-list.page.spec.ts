@@ -55,7 +55,7 @@ describe('ImportManifestListPage', () => {
       'consumeListDirty',
       'batchDocuments',
       'batchStatus',
-      'getMergedLabels',
+      'getLabelFile', 'downloadLabelZip', 'openManifest',
       'markPrinted',
     ]);
 
@@ -81,9 +81,37 @@ describe('ImportManifestListPage', () => {
     component = fixture.componentInstance;
   });
 
+  it('downloads a partial ZIP and identifies missing labels by original number without marking anything printed', () => {
+    component.items = [mockItem({Id: 10, ObjectNo: 'QF123'}), mockItem({Id: 20, ObjectNo: 'QF456'})];
+    component.selectedIds = new Set([10, 20]);
+    const body = new Blob(['zip'], {type: 'application/zip'});
+    serviceSpy.getLabelFile.and.returnValue(of(new HttpResponse({body,
+      headers: new HttpHeaders({'X-BulkDownload-Failed': '20'})})));
+    const alert = spyOn(alertCtrl, 'create').and.returnValue(Promise.resolve({present: async () => {}} as HTMLIonAlertElement));
+    component.selectedFile('zip');
+    expect(serviceSpy.getLabelFile).toHaveBeenCalledWith([10, 20], 'zip');
+    expect(serviceSpy.downloadLabelZip).toHaveBeenCalledWith(body);
+    expect(serviceSpy.downloadLabelZip).toHaveBeenCalledTimes(1);
+    expect(alert.calls.mostRecent().args[0].message).toContain('QF456');
+    expect(alert.calls.mostRecent().args[0].message).not.toContain('QF123');
+    expect(serviceSpy.markPrinted).not.toHaveBeenCalled();
+    expect(component.zipBusy).toBe(false);
+  });
+
+  it('keeps the selection available for retry when all labels fail', () => {
+    component.selectedIds.add(10);
+    serviceSpy.getLabelFile.and.returnValue(throwError(() => ({status: 400})));
+    const alert = spyOn(alertCtrl, 'create').and.returnValue(Promise.resolve({present: async () => {}} as HTMLIonAlertElement));
+    component.selectedFile('zip');
+    expect(alert.calls.mostRecent().args[0].header).toBe('下载失败');
+    expect(serviceSpy.downloadLabelZip).not.toHaveBeenCalled();
+    expect(component.selectedIds.has(10)).toBe(true);
+    expect(component.zipBusy).toBe(false);
+  });
+
   it('registers only the labels included in the returned partial PDF', async () => {
     component.selectedIds = new Set([10, 20]);
-    serviceSpy.getMergedLabels.and.returnValue(of(new HttpResponse({body: new Blob(['pdf']),
+    serviceSpy.getLabelFile.and.returnValue(of(new HttpResponse({body: new Blob(['pdf']),
       headers: new HttpHeaders({'X-MergePrint-Included': '20'})})));
     serviceSpy.markPrinted.and.returnValue(of({Success: true, UpdatedIds: [20], Message: ''}));
     serviceSpy.getList.and.returnValue(of(mockListResponse([])));
@@ -98,7 +126,7 @@ describe('ImportManifestListPage', () => {
 
   it('rejects print registration when a PDF comes back without the included IDs', async () => {
     component.selectedIds.add(10);
-    serviceSpy.getMergedLabels.and.returnValue(of(new HttpResponse({body: new Blob(['pdf'])})));
+    serviceSpy.getLabelFile.and.returnValue(of(new HttpResponse({body: new Blob(['pdf'])})));
     spyOn(alertCtrl, 'create').and.returnValue(Promise.resolve({present: async () => {}} as any));
     component.selectedFile('labels');
     await component.confirmPrinted();
